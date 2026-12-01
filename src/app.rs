@@ -1539,10 +1539,13 @@ impl App {
 
             match row.kind {
                 RowKind::Hunk => {
-                    let (hdr, func) = split_hunk(&row.segs[0].text);
+                    // Where the change is (`class X › def y`), then its line.
                     let mut x = text_x;
-                    put(buf, &mut x, y, right, hdr, base.fg(p.faint));
-                    put(buf, &mut x, y, right, func, base.fg(p.muted));
+                    let place = row.segs.first().map_or("", |s| s.text.as_str());
+                    put(buf, &mut x, y, right, place, base.fg(p.blue));
+                    for seg in row.segs.iter().skip(1) {
+                        put(buf, &mut x, y, right, &seg.text, base.fg(p.faint));
+                    }
                 }
                 RowKind::Meta => {
                     let mut x = text_x;
@@ -1834,10 +1837,3 @@ fn digits(n: u32) -> usize {
     n.max(1).to_string().len()
 }
 
-/// `@@ -1,3 +1,4 @@ fn foo` → (`@@ -1,3 +1,4 @@`, ` fn foo`).
-fn split_hunk(h: &str) -> (&str, &str) {
-    match h.get(2..).and_then(|r| r.find("@@")) {
-        Some(i) => h.split_at(i + 4),
-        None => (h, ""),
-    }
-}
