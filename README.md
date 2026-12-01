@@ -20,7 +20,7 @@ the panel.
  ────────────────────────────────────────────────────────────────────
 
  app/services/pagamento.py                                   1–29 of 29
-  ⋯   @@ -1,17 +1,18 @@
+  ⋯   line 1
   1 − from decimal import Decimal
   1 + from decimal import Decimal, ROUND_HALF_UP
   2
@@ -60,6 +60,9 @@ left and the diff on the right.
   and Enter shows its commit history.
 - **A diff that reads well.** Line numbers, full-width green/red backgrounds,
   syntax colors, and the exact words that changed highlighted inside each line.
+  Each change says where it is in the code (`class StatusNegotiation › def
+  closed_values(cls)  line 72`), worked out from the file's indentation, so you
+  know which function it's in without seeing the whole file.
   Long lines wrap to the pane width, keeping the code's indentation.
 - **Follows your Rex setup.** Everything is drawn as terminal text, so it uses
   your Rex font (ligatures included). Colors come from your Rex theme: the
