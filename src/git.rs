@@ -824,7 +824,8 @@ struct Raw {
 fn file_diff(repo: &Repository, hl: &Highlighter, path: &str, context: u32) -> FileDiff {
     let mut out = FileDiff { path: path.to_string(), context, rows: Vec::new(), max_lineno: 0 };
     match collect_raw(repo, path, context) {
-        Ok(Some(raw)) => {
+        Ok(Some(mut raw)) => {
+            annotate_hunks(repo, path, &mut raw);
             out.max_lineno = raw.iter().filter_map(|r| r.new.max(r.old)).max().unwrap_or(0);
             out.rows = colorize(raw, hl, path);
         }
@@ -890,6 +891,87 @@ fn collect_raw(repo: &Repository, path: &str, context: u32) -> Result<Option<Vec
     Ok(Some(raw))
 }
 
+/// Replaces each hunk's `@@ -68,6 +69,7 @@ …` header with where the change
+/// is in the code, `class StatusNegotiation › def closed_values(cls)`, and
+/// the line of its first change. Git's own header names only the outermost
+/// line it can find (the class, for Python, without a diff driver), which
+/// doesn't say which method a change is in.
+fn annotate_hunks(repo: &Repository, path: &str, raw: &mut [Raw]) {
+    let new_lines = repo
+        .workdir()
+        .and_then(|w| std::fs::read(w.join(path)).ok())
+        .map(|b| split_lines(&b));
+    let old_lines = head_tree(repo)
+        .and_then(|t| t.get_path(Path::new(path)).ok())
+        .and_then(|e| repo.find_blob(e.id()).ok())
+        .map(|b| split_lines(b.content()));
+
+    for h in 0..raw.len() {
+        if raw[h].kind != RowKind::Hunk {
+            continue;
+        }
+        // The first changed line of the hunk, on the side that has it.
+        let first = raw[h + 1..]
+            .iter()
+            .take_while(|r| r.kind != RowKind::Hunk)
+            .find(|r| matches!(r.kind, RowKind::Add | RowKind::Del));
+        let (lines, at) = match first {
+            Some(Raw { kind: RowKind::Add, new: Some(n), .. }) => (new_lines.as_deref(), *n),
+            Some(Raw { kind: RowKind::Del, old: Some(n), .. }) => (old_lines.as_deref(), *n),
+            _ => continue,
+        };
+        let git_context = raw[h].text.splitn(3, "@@").nth(2).unwrap_or("").trim().to_string();
+        let crumbs = lines.map(|l| breadcrumb(l, at as usize)).unwrap_or_default();
+        let place = if crumbs.is_empty() { git_context } else { crumbs.join(" › ") };
+        raw[h].text = format!("{place}\x1f{}line {at}", if place.is_empty() { "" } else { "  " });
+    }
+}
+
+fn split_lines(bytes: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(bytes).lines().map(|l| l.replace('\t', "    ")).collect()
+}
+
+/// The declarations that enclose line `at` (1-based), outermost first: walking
+/// up, every line indented less than the last one kept that declares
+/// something (`def`, `class`, `function`, `fn`, `impl`…).
+fn breadcrumb(lines: &[String], at: usize) -> Vec<String> {
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let Some(start) = at.checked_sub(1).filter(|&i| i < lines.len()) else { return Vec::new() };
+    // A blank changed line takes the indentation of the next line with text.
+    let mut level = lines[start..].iter().find(|l| !l.trim().is_empty()).map_or(0, |l| indent(l));
+    let mut crumbs = Vec::new();
+    for line in lines[..start].iter().rev() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let i = indent(line);
+        if i < level {
+            level = i;
+            if is_declaration(line.trim()) {
+                crumbs.push(line.trim().trim_end_matches(['{', ':']).trim_end().to_string());
+            }
+            if i == 0 {
+                break;
+            }
+        }
+    }
+    crumbs.reverse();
+    crumbs
+}
+
+fn is_declaration(line: &str) -> bool {
+    const STARTS: [&str; 30] = [
+        "def ", "async def ", "class ", "function ", "async function ", "export ", "fn ", "pub fn ",
+        "pub(crate) fn ", "async fn ", "pub async fn ", "impl ", "impl<", "struct ", "pub struct ",
+        "enum ", "pub enum ", "trait ", "pub trait ", "mod ", "pub mod ", "func ", "interface ",
+        "type ", "module ", "describe(", "it(", "test(", "public ", "private ",
+    ];
+    STARTS.iter().any(|s| line.starts_with(s))
+        || line.starts_with("protected ")
+        || line.starts_with("static ")
+        || (line.starts_with("const ") && line.contains("=>"))
+}
+
 /// Applies syntax colors and highlights the words that changed.
 fn colorize(raw: Vec<Raw>, hl: &Highlighter, path: &str) -> Vec<DRow> {
     let emph = word_emphasis(&raw);
@@ -909,7 +991,13 @@ fn colorize(raw: Vec<Raw>, hl: &Highlighter, path: &str) -> Vec<DRow> {
                 RowKind::Del => file_hl.old_side(&r.text),
             };
             let segs = match r.kind {
-                RowKind::Hunk | RowKind::Meta => {
+                // A hunk's text is "<where it is>\x1f<line N>" (see `annotate_hunks`).
+                RowKind::Hunk => r
+                    .text
+                    .split('\x1f')
+                    .map(|part| Seg { text: sanitize(part), fg: None, bold: false, emph: false })
+                    .collect(),
+                RowKind::Meta => {
                     vec![Seg { text: sanitize(&r.text), fg: None, bold: false, emph: false }]
                 }
                 _ => build_segs(&r.text, &spans, &em),
